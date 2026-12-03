@@ -1,4 +1,4 @@
--- WAVE 3.3: native background music; small ownership record on explicit exit.
+-- WAVE 3.4: native background music; small ownership record on explicit exit.
 local M={enabled=false,playing=false,position=0,slot=nil}
 local saved,identity,expected,waitUntil,target,stateStorage
 function M.setStateStorage(storage) stateStorage=storage end
@@ -71,7 +71,7 @@ function M.reserve()
     if not owned() then M.enabled=false;error('Cannot reserve Special Function') end
 end
 function M.stop()
-    waitUntil=nil;M.playing=false;M.starting=false;M.position=0;M.detached=false
+    waitUntil=nil;M.playing=false;M.starting=false;M.position=0;M.detached=false;M.finished=false
     if M.enabled then write(expected,0) end
 end
 function M.play(name,seconds)
@@ -94,7 +94,7 @@ function M.tick()
     end
     if M.playing then
         M.position=math.min(M.total,(getTime()-M.startTick)/100)
-        if M.position>=M.total then M.stop() end
+        if M.position>=M.total then M.stop();M.finished=true end
     end
 end
 function M.close()

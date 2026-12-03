@@ -1,4 +1,4 @@
--- WAVE Player 3.3. TX voltage and native music retained on EXIT.
+-- WAVE Player 3.4. TX voltage and native music retained on EXIT.
 local transport=assert(loadScript('/SCRIPTS/TOOLS/WAVLIB/transport.lua'))()
 local bgstate=assert(loadScript('/SCRIPTS/TOOLS/WAVLIB/bgstate.lua'))()
 transport.setStateStorage(bgstate)
@@ -10,6 +10,8 @@ local function attempt(fn)
 end
 local tracks,selected,top={},1,1
 local active,started,dialog,pending
+local autoNext=false
+local autoPath="/SCRIPTS/TOOLS/WAVLIB/auto.dat"
 local message='Select a track. PLAY to start. STOP to stop.'
 local floor=math.floor
 local sw,sh=(LCD_W or 800)/800,(LCD_H or 480)/480
@@ -117,19 +119,52 @@ local function scrollingTitle(x,y,width,text,color,font,animate,background,heigh
     lcd.drawText(X(x)+offset,Y(y),visible,color+(font or 0))
     if offset<0 then lcd.drawFilledRectangle(X(x)+offset,Y(y),-offset,Y(height),background) end
 end
+local batteryLevel,batteryLow
 local batteryText,batteryChecked='TX --.-- V',nil
 local function drawBattery()
     local now=getTime()
     if not batteryChecked or now<batteryChecked or now-batteryChecked>=100 then
         batteryChecked=now
         local ok,value=pcall(function() return getValue('tx-voltage') end)
-        batteryText=ok and type(value)=='number' and value==value and value>0 and value<100
-            and string.format('TX %.2f V',value) or 'TX --.-- V'
+        local valid=ok and type(value)=='number' and value==value and value>0 and value<100
+        batteryText=valid and string.format('TX %.2f V',value) or 'TX --.-- V'
+        batteryLevel=nil;batteryLow=false
+        local settingsOK,settings=pcall(getGeneralSettings)
+        if valid and settingsOK and type(settings)=='table' then
+            local low,high,warn=settings.battMin,settings.battMax,settings.battWarn
+            if type(low)=='number' and type(high)=='number' and low>0 and high>low and high<100 then
+                batteryLevel=math.max(0,math.min(1,(value-low)/(high-low)))
+                batteryLow=batteryLevel<=0.2 or (type(warn)=='number' and value<=warn)
+            end
+        end
     end
-    -- Outline only: do not invent a battery percentage from voltage.
-    rect(594,27,28,16,C.muted);rect(596,29,24,12,C.bg);rect(622,32,3,6,C.muted)
+    -- Approximate voltage-based fill using the radio's configured battery range.
+    local batteryColor=batteryLevel and (batteryLow and C.orange or C.teal) or C.muted
+    rect(594,27,28,16,batteryColor);rect(596,29,24,12,C.bg);rect(622,32,3,6,batteryColor)
+    if batteryLevel then
+        local width=floor(24*batteryLevel+0.5)
+        if width>0 then rect(596,29,width,12,batteryColor) end
+    end
     txt(636,24,batteryText,C.white,small)
     txt(589,51,'PCM / MONO / 16-32 kHz',C.teal,small)
+end
+local function loadAutoNext()
+    local f=io.open(autoPath,'r')
+    if not f then return end
+    local ok,text=pcall(io.read,f,32);pcall(io.close,f)
+    autoNext=ok and text=='WAVEAUTO1\nON\n'
+end
+local function toggleAutoNext()
+    autoNext=not autoNext
+    local ok=pcall(function()
+        local f=io.open(autoPath,'w')
+        if not f then error('Cannot save AUTO NEXT') end
+        local written,result=pcall(io.write,f,'WAVEAUTO1\n'..(autoNext and 'ON' or 'OFF')..'\n')
+        local closed=pcall(io.close,f)
+        if not written or not result or not closed then error('Cannot save AUTO NEXT') end
+    end)
+    message=(autoNext and 'AUTO NEXT ON: next track, then repeat library.' or 'AUTO NEXT OFF: stop at track end.')
+        ..(ok and '' or ' Setting not saved.')
 end
 local function draw()
     rect(0,0,800,480,C.bg)
@@ -159,6 +194,8 @@ local function draw()
     rect(316,99,460,306,C.panel)
     local t=tracks[active or selected]
     txt(340,115,transport.playing and 'BACKGROUND MUSIC' or 'READY TO PLAY',C.teal,small)
+    rect(584,107,168,29,autoNext and C.teal or C.tile)
+    txt(592,114,autoNext and 'AUTO NEXT: ON' or 'AUTO NEXT: OFF',autoNext and C.ink or C.muted,small)
     scrollingTitle(501,153,251,t and t.title or 'Your music',C.white,medium,t~=nil,C.panel,42)
     -- Stylised record artwork, not an audio waveform/meter.
     circle(411,211,63,C.tile)
@@ -192,6 +229,7 @@ local function draw()
     end
 end
 local function init()
+    pcall(loadAutoNext)
     local ok,result=pcall(playlist.list)
     tracks=ok and result or {};selected=1;top=1
     if not ok then message=clip(tostring(result),90)
@@ -227,7 +265,9 @@ local function run(event,touch)
     elseif event==EVT_VIRTUAL_ENTER then requestPlay()
     elseif EVT_TOUCH_TAP and event==EVT_TOUCH_TAP and touch then
         local x,y=touch.x/sw,touch.y/sh
-        if x>=34 and x<=290 and y>=147 and y<387 then
+        if x>=584 and x<=752 and y>=107 and y<=136 then
+            toggleAutoNext()
+        elseif x>=34 and x<=290 and y>=147 and y<387 then
             local index=top+floor((y-147)/48)
             if tracks[index] then selected=index end
         elseif y>=347 and y<=393 then
@@ -243,8 +283,18 @@ local function run(event,touch)
         if not ok then t.valid=false;t.error=tostring(err) end
         if not t.valid then message=clip(t.error or 'Unsupported WAV',85) end
     end
+    local ending=active
     local err=attempt(transport.tick)
-    if err then message=clip(err,85);active=nil end
+    if err then message=clip(err,85);active=nil
+    elseif transport.finished then
+        transport.finished=false
+        if autoNext and ending and #tracks>0 then
+            selected=ending%#tracks+1
+            if selected<top or selected>top+4 then top=math.max(1,selected-4) end
+            local ok,nextError=pcall(startTrack,selected)
+            if not ok then stop();message=clip(tostring(nextError),85) end
+        end
+    end
     if not transport.playing and not transport.starting then active=nil;started=nil end
     draw()
     return 0
