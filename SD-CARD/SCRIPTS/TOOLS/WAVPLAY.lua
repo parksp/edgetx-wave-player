@@ -1,4 +1,4 @@
--- WAVE Player 3.4. TX voltage and native music retained on EXIT.
+-- WAVE Player 3.5. TX voltage and native music retained on EXIT.
 local transport=assert(loadScript('/SCRIPTS/TOOLS/WAVLIB/transport.lua'))()
 local bgstate=assert(loadScript('/SCRIPTS/TOOLS/WAVLIB/bgstate.lua'))()
 transport.setStateStorage(bgstate)
@@ -52,10 +52,13 @@ local function metadata(track)
                 local fmt=io.read(f,16)
                 if not fmt or #fmt~=16 then error('WAV format is incomplete') end
                 local rate=u32(fmt,5)
-                if u16(fmt,1)~=1 or u16(fmt,3)~=1 or (rate~=16000 and rate~=32000)
-                    or u32(fmt,9)~=rate*2 or u16(fmt,13)~=2 or u16(fmt,15)~=16 then
-                    error('Use PCM / mono / 16 or 32kHz / 16-bit WAV')
+                if u16(fmt,1)~=1 then error('Convert to uncompressed PCM WAV') end
+                if u16(fmt,3)~=1 then error('Convert stereo/multichannel WAV to mono') end
+                if u16(fmt,15)~=16 then error('Convert WAV to 16-bit PCM (8-bit not enabled)') end
+                if rate~=8000 and rate~=16000 and rate~=32000 then
+                    error('Convert WAV to 8, 16 or 32kHz')
                 end
+                if u32(fmt,9)~=rate*2 or u16(fmt,13)~=2 then error('Invalid PCM WAV byte rate/alignment') end
                 byteRate=rate*2;track.rate=rate
                 format=true
             elseif kind=='data' then
@@ -146,7 +149,7 @@ local function drawBattery()
         if width>0 then rect(596,29,width,12,batteryColor) end
     end
     txt(636,24,batteryText,C.white,small)
-    txt(589,51,'PCM / MONO / 16-32 kHz',C.teal,small)
+    txt(589,51,'PCM / MONO / 8-32 kHz',C.teal,small)
 end
 local function loadAutoNext()
     local f=io.open(autoPath,'r')
