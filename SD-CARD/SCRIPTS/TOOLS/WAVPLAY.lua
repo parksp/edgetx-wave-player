@@ -1,5 +1,7 @@
--- WAVE Player 3.2. PLAY / STOP / track switching / stop on EXIT.
+-- WAVE Player 3.3. TX voltage and native music retained on EXIT.
 local transport=assert(loadScript('/SCRIPTS/TOOLS/WAVLIB/transport.lua'))()
+local bgstate=assert(loadScript('/SCRIPTS/TOOLS/WAVLIB/bgstate.lua'))()
+transport.setStateStorage(bgstate)
 local titleView=assert(loadScript('/SCRIPTS/TOOLS/WAVLIB/titles.lua'))()
 local playlist=assert(loadScript('/SCRIPTS/TOOLS/WAVLIB/playlist.lua'))(transport)
 local function attempt(fn)
@@ -96,7 +98,7 @@ local function requestPlay()
     else startTrack(selected) end
 end
 local function stop()
-    local err=attempt(transport.stop)
+    local err=attempt(transport.close)
     active=nil;started=nil
     message=err and clip(err,85) or 'Stopped. PLAY restarts the selected track.'
 end
@@ -115,12 +117,26 @@ local function scrollingTitle(x,y,width,text,color,font,animate,background,heigh
     lcd.drawText(X(x)+offset,Y(y),visible,color+(font or 0))
     if offset<0 then lcd.drawFilledRectangle(X(x)+offset,Y(y),-offset,Y(height),background) end
 end
+local batteryText,batteryChecked='TX --.-- V',nil
+local function drawBattery()
+    local now=getTime()
+    if not batteryChecked or now<batteryChecked or now-batteryChecked>=100 then
+        batteryChecked=now
+        local ok,value=pcall(function() return getValue('tx-voltage') end)
+        batteryText=ok and type(value)=='number' and value==value and value>0 and value<100
+            and string.format('TX %.2f V',value) or 'TX --.-- V'
+    end
+    -- Outline only: do not invent a battery percentage from voltage.
+    rect(594,27,28,16,C.muted);rect(596,29,24,12,C.bg);rect(622,32,3,6,C.muted)
+    txt(636,24,batteryText,C.white,small)
+    txt(589,51,'PCM / MONO / 16-32 kHz',C.teal,small)
+end
 local function draw()
     rect(0,0,800,480,C.bg)
     rect(24,27,5,31,C.teal)
     txt(42,23,'WAVE',C.white,medium)
     txt(166,34,'RADIO MUSIC PLAYER',C.muted,small)
-    txt(589,34,'PCM / MONO / 16-32 kHz',C.teal,small)
+    drawBattery()
     rect(24,79,752,1,C.line)
     rect(24,99,276,306,C.panel)
     txt(42,114,'YOUR LIBRARY',C.muted,small)
@@ -165,12 +181,12 @@ local function draw()
     button(592,347,64,'>',C.tile,C.white)
     button(666,347,86,'STOP',C.tile,C.orange)
     txt(24,425,clip(message,88),C.white,small)
-    txt(24,456,'DIAL  Select     ENTER  Play     MENU  Stop     EXIT  Stop + Close',C.muted,small)
+    txt(24,456,'DIAL Select   ENTER Play   MENU Stop   EXIT Keep music',C.muted,small)
     if dialog then
         rect(142,132,516,210,C.bg);rect(142,132,516,4,C.orange)
         txt(168,155,'USE EMPTY SF'..tostring((transport.candidate or 0)+1)..' FOR MUSIC?',C.white,medium)
         txt(168,203,'Temporarily changes one empty model Special Function.',C.orange)
-        txt(168,232,'EXIT stops music and restores this slot.',C.muted)
+        txt(168,232,'EXIT keeps music. Reopen and STOP to restore slot.',C.muted)
         button(168,278,175,'BACK',C.tile,C.white)
         button(386,278,242,'ALLOW + PLAY',C.orange,C.ink)
     end
@@ -180,10 +196,23 @@ local function init()
     tracks=ok and result or {};selected=1;top=1
     if not ok then message=clip(tostring(result),90)
     elseif #tracks==0 then message='Put WAVs in '..transport.folder() end
+    local resumed,err=transport.resume()
+    if resumed then
+        for i,t in ipairs(tracks) do
+            if t.name==transport.track then active=i;selected=i;top=math.max(1,i-4);break end
+        end
+        message='Background music connected. STOP to stop and release SF.'
+    elseif err then message=clip(err,85) end
 end
 local function run(event,touch)
     if event==EVT_VIRTUAL_EXIT then
-        local err=attempt(transport.close);if err then message=clip(err,85) else return 2 end
+        local err
+        if transport.starting then
+            message='Music is starting. Please press EXIT again shortly.'
+        else
+            err=attempt(transport.playing and transport.keepPlaying or transport.close)
+            if err then message=clip(err,85) else return 2 end
+        end
     elseif dialog then
         if event==EVT_VIRTUAL_ENTER then confirm()
         elseif EVT_TOUCH_TAP and event==EVT_TOUCH_TAP and touch then

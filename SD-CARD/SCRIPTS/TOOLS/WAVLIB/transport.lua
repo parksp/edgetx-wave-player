@@ -1,9 +1,13 @@
--- WAVE 3.0: native background music. No playFile queue, flush, seek or file writes.
+-- WAVE 3.3: native background music; small ownership record on explicit exit.
 local M={enabled=false,playing=false,position=0,slot=nil}
-local saved,identity,expected,waitUntil,target
+local saved,identity,expected,waitUntil,target,stateStorage
+function M.setStateStorage(storage) stateStorage=storage end
 local function identityNow()
     local info=model.getInfo()
-    return info.filename or info.name
+    local id=info.filename
+    if type(id)~='string' or id=='' then id=info.name end
+    if type(id)~='string' or id=='' then error('Cannot identify the current model') end
+    return id
 end
 local function validName(name)
     return type(name)=='string' and #name<=10 and string.match(name,'^[%w_%-]+%.[wW][aA][vV]$')
@@ -67,7 +71,7 @@ function M.reserve()
     if not owned() then M.enabled=false;error('Cannot reserve Special Function') end
 end
 function M.stop()
-    waitUntil=nil;M.playing=false;M.starting=false;M.position=0
+    waitUntil=nil;M.playing=false;M.starting=false;M.position=0;M.detached=false
     if M.enabled then write(expected,0) end
 end
 function M.play(name,seconds)
@@ -96,10 +100,43 @@ end
 function M.close()
     if not M.enabled then return end
     M.stop()
-    if owned() then model.setCustomFunction(M.slot,saved) end
+    if owned() then
+        model.setCustomFunction(M.slot,saved)
+        if stateStorage then stateStorage.erase(identity,M.slot) end
+    end
     M.enabled=false
+end
+function M.keepPlaying()
+    if not M.playing or not owned() then error('Wait for music to start first') end
+    if not stateStorage then error('Background-state support unavailable') end
+    stateStorage.save(identity,M.slot,expected,M.total,M.startTick,saved)
+    M.detached=true
+end
+function M.resume()
+    if M.enabled or not stateStorage then return false end
+    local id=identityNow()
+    local record,err=stateStorage.load(id)
+    if not record then return false,err end
+    local c=model.getCustomFunction(record.slot)
+    local on=getSwitchIndex('ON')
+    if not c or c.func~=FUNC_BACKGND_MUSIC or c.name~=record.name or c.switch~=on then
+        return false,'Saved background SF changed; it was not overwritten'
+    end
+    identity=id;M.slot=record.slot;M.onSwitch=on;expected=record.name;saved=record.saved
+    M.enabled=true;M.detached=false;M.total=record.seconds
+    M.track=string.sub(expected,3)..'.wav';M.playing=c.active==1
+    local elapsed=getTime()>=record.startTick and ((getTime()-record.startTick)/100)%M.total or 0
+    M.startTick=getTime()-math.floor(elapsed*100);M.position=M.playing and elapsed or 0
+    return true
 end
 -- Native Lua state closure (e.g. long EXIT) also runs table finalizers.
 -- Best effort, not protection against firmware failure or power loss.
-M.guard=setmetatable({}, {__gc=function() pcall(M.close) end})
+M.guard=setmetatable({}, {__gc=function()
+    if not M.detached then
+        if M.playing then
+            local ok=pcall(M.keepPlaying)
+            if not ok then pcall(M.close) end
+        else pcall(M.close) end
+    end
+end})
 return M
